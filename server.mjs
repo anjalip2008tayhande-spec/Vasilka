@@ -40,8 +40,12 @@ async function analyze(body) {
     gh(`${base}/pulls?state=open&per_page=20`, token).catch(() => [])
   ]);
   const tree = treeRes.tree || [];
-  const docs = tree.filter(x => x.type === 'blob' && /(^|\/)(readme|contributing|code_of_conduct|security|architecture|development|install|installation|changelog|roadmap|support|maintain|faq)|\.(md|markdown)$/i.test(x.path)).slice(0, 90);
-  const techCandidates = tree.filter(x => x.type === 'blob' && /(^|\/)(package\.json|pyproject\.toml|requirements\.txt|cargo\.toml|go\.mod|composer\.json|gemfile|dockerfile|docker-compose\.ya?ml|makefile|tsconfig\.json|vite\.config\.[cm]?[jt]s|webpack\.config\.[cm]?[jt]s|\.gitignore|\.prettierrc(?:\.json)?)$|^\.github\/workflows\/[^/]+\.ya?ml$/i.test(x.path)).slice(0, 18);
+  const docs = tree.filter(x => x.type === 'blob' && /(^|\/)(?:readme|contributing|code_of_conduct|security|architecture|development|install|installation|changelog|roadmap|support|maintain|faq)(?:\.(?:md|markdown|txt))?$|\.(?:md|markdown)$/i.test(x.path)).slice(0, 16);
+  const techCandidates = tree.filter(x => x.type === 'blob' && /(^|\/)(package\.json|pyproject\.toml|requirements\.txt|cargo\.toml|go\.mod|composer\.json|gemfile|dockerfile|docker-compose\.ya?ml|makefile|tsconfig\.json|vite\.config\.[cm]?[jt]s|webpack\.config\.[cm]?[jt]s|\.gitignore|\.prettierrc(?:\.json)?)$|^\.github\/workflows\/[^/]+\.ya?ml$/i.test(x.path)).slice(0, 12);
+  const sourceCandidates = tree.filter(x => x.type === 'blob' && /\.(?:[cm]?[jt]sx?|py|go|rs|java|cpp|c|h)$/i.test(x.path)).sort((a,b)=>{
+    const priority=p=>/(^|\/)(main|app|server|index|script|api_router|security|models|database|extractor|ml_pipeline)\.[^/]+$/i.test(p)?0:/(^|\/)(test|tests|spec|vendor|node_modules)\//i.test(p)?2:1;
+    return priority(a.path)-priority(b.path)||a.path.localeCompare(b.path);
+  }).slice(0, 18);
   const markdown = await Promise.all(docs.map(async file => {
     try {
       const d = await gh(`${base}/contents/${file.path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(info.default_branch)}`, token);
@@ -53,6 +57,13 @@ async function analyze(body) {
     try {
       const d = await gh(`${base}/contents/${file.path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(info.default_branch)}`, token);
       return { path:file.path, url:d.html_url || `https://github.com/${owner}/${repo}/blob/${info.default_branch}/${file.path}`, content:Buffer.from(d.content || '', 'base64').toString('utf8').slice(0,12000), truncated:(d.size||0)>12000 };
+    } catch { return { path:file.path, url:`https://github.com/${owner}/${repo}/blob/${info.default_branch}/${file.path}`, content:'', unavailable:true }; }
+  }));
+  const sourceFiles = await Promise.all(sourceCandidates.map(async file => {
+    try {
+      const d = await gh(`${base}/contents/${file.path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(info.default_branch)}`, token);
+      const content = Buffer.from(d.content || '', 'base64').toString('utf8');
+      return { path:file.path, url:d.html_url || `https://github.com/${owner}/${repo}/blob/${info.default_branch}/${file.path}`, content:content.slice(0,12000), truncated:content.length>12000 };
     } catch { return { path:file.path, url:`https://github.com/${owner}/${repo}/blob/${info.default_branch}/${file.path}`, content:'', unavailable:true }; }
   }));
   const openIssues = issues.filter(x => !x.pull_request);
@@ -69,7 +80,7 @@ async function analyze(body) {
   }).sort((a,b) => b.score-a.score || Date.parse(b.updated_at)-Date.parse(a.updated_at)).slice(0, 8);
   const data = {
     generatedAt:new Date().toISOString(), repository: { name:info.name, full_name:info.full_name, description:info.description, html_url:info.html_url, homepage:info.homepage, default_branch:info.default_branch, license:info.license?.spdx_id || null, archived:info.archived, created_at:info.created_at, pushed_at:info.pushed_at, stars:info.stargazers_count, topics:info.topics || [], visibility:info.visibility, language:info.language },
-    languages:langs, tree:tree.filter(x=>x.type==='blob'||x.type==='tree').map(x=>({path:x.path,type:x.type})).slice(0,500), treeTruncated:treeRes.truncated, docs, markdown, techFiles, issues:candidates, openIssueCount:openIssues.length, pulls:pulls.map(p=>({title:p.title,number:p.number,url:p.html_url,updated_at:p.updated_at})),
+    languages:langs, tree:tree.filter(x=>x.type==='blob'||x.type==='tree').map(x=>({path:x.path,type:x.type})).slice(0,500), treeTruncated:treeRes.truncated, docs, markdown, techFiles, sourceFiles, issues:candidates, openIssueCount:openIssues.length, pulls:pulls.map(p=>({title:p.title,number:p.number,url:p.html_url,updated_at:p.updated_at})),
     communication:{discussions:`https://github.com/${owner}/${repo}/discussions`, issues:`https://github.com/${owner}/${repo}/issues`, community:info.community_health_percentage ?? null}
   };
   data.concepts = collectConcepts(data);
